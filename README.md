@@ -53,6 +53,7 @@ The bot is designed for long-running hosting, with SQLite persistence, automatic
 - Concurrent checks with a bounded semaphore so cycle time stays manageable as monitors grow.
 - Retries transient Discord gateway and network errors with bounded backoff.
 - Stops on an invalid Discord token instead of retrying indefinitely.
+- Instagram-style profile cards.
 - Can run directly as a Python worker or in Docker. A Render Blueprint is included for deployments that use the supplied `render.yaml`.
 
 ## Instagram status limitations
@@ -61,11 +62,11 @@ Instagram does not provide a simple official public API that reliably reports wh
 
 The statuses should be interpreted as follows:
 
-| Status | Meaning |
-|---|---|
-| `ACTIVE` | The checker was able to retrieve the profile using the configured checking method. |
+| Status        | Meaning                                                                                                                                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ACTIVE`      | The checker was able to retrieve the profile using the configured checking method.                                                                                                                                     |
 | `UNAVAILABLE` | Instagram returned a response that the checker recognizes as an unavailable profile. This does **not** prove that Instagram banned the account; it may also be deleted, renamed, suspended, or otherwise inaccessible. |
-| `UNKNOWN` | The checker could not determine the account's status because of a temporary network, rate-limit, login, or parsing problem. No ban or recovery transition should be inferred from this state. |
+| `UNKNOWN`     | The checker could not determine the account's status because of a temporary network, rate-limit, login, or parsing problem. No ban or recovery transition should be inferred from this state.                          |
 
 A detected transition is checked again before an alert is sent. This reduces false alerts, but cannot eliminate them. Instagram may change its website, login requirements, response formats, and rate limits. No third-party checker can guarantee complete accuracy or uninterrupted availability.
 
@@ -228,14 +229,14 @@ When the bot connects, it loads the SQLite database and resumes saved monitors. 
 
 ## 5. Available slash commands
 
-| Command | Description |
-|---|---|
-| `/ban username` | Start monitoring an active account until it becomes unavailable. |
-| `/unban username` | Start monitoring an unavailable account until it becomes active again. |
-| `/stop username` | Stop monitoring the specified username. |
-| `/list` | Display configured monitors. |
-| `/history` | Display recent monitoring events. |
-| `/status username` | Show the latest known status for a username. |
+| Command             | Description                                                            |
+| ------------------- | ---------------------------------------------------------------------- |
+| `/ban username`     | Start monitoring an active account until it becomes unavailable.       |
+| `/unban username`   | Start monitoring an unavailable account until it becomes active again. |
+| `/stop username`    | Stop monitoring the specified username.                                |
+| `/list`             | Display configured monitors.                                           |
+| `/history`          | Display recent monitoring events.                                      |
+| `/status username`  | Show the latest known status for a username.                           |
 | `/account username` | Show an Instagram-style profile card. |
 
 You can enter a username or Instagram profile URL in commands that accept a username.

@@ -275,32 +275,37 @@ async def send_event(channel: discord.abc.Messageable, monitor, event: str, prof
         line = f"👥 Followers: {followers} | ⏱️ Time Elapsed: {elapsed}"
         accent = "green"
 
-    embed = discord.Embed(title=title, description=line, color=discord.Color.red() if accent == "red" else discord.Color.green())
-    if profile:
-        embed.set_thumbnail(url=profile.profile_pic_url) if profile.profile_pic_url else None
-        embed.add_field(name="Posts", value=str(profile.posts), inline=True)
-        embed.add_field(name="Followers", value=profile.followers_display, inline=True)
-        embed.add_field(name="Following", value=profile.following_display, inline=True)
-        if profile.bio:
-            embed.add_field(name="Bio", value=profile.bio[:200] or "—", inline=False)
-        embed.set_footer(text=f"{BRAND_NAME} • automatic detection")
-
-    # Role/user ping: explicit override wins, else the monitor's stored mention.
     mention = mention_override or getattr(monitor, "alert_mention", None)
     content = mention if mention else None
 
     card_path = None
+    creation_failed = False
     try:
-        card_path = create_profile_card(profile, monitor.username, unavailable=(event == "banned"))
-        if card_path:
-            file = discord.File(card_path, filename="instagram-profile.png")
-            embed.set_image(url="attachment://instagram-profile.png")
-            await channel.send(content=content, embed=embed, file=file, allowed_mentions=discord.AllowedMentions.none())
-        else:
-            await channel.send(content=content, embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        card_path = await asyncio.to_thread(
+            create_profile_card,
+            profile,
+            monitor.username,
+            unavailable=(event == "banned"),
+            title=title,
+            subtitle=line,
+            footer=f"{BRAND_NAME} • automatic detection",
+        )
     except Exception:
-        log.exception("Failed to create/send profile card")
-        await channel.send(content=content, embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        log.exception("Failed to create profile card")
+        creation_failed = True
+
+    try:
+        if card_path and not creation_failed:
+            try:
+                file = discord.File(card_path, filename="instagram-profile.png")
+                await channel.send(content=content, file=file, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                log.exception("Failed to send profile card message")
+        else:
+            try:
+                await channel.send(content=content or title, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                log.exception("Failed to send fallback text message in send_event")
     finally:
         if card_path:
             try:
@@ -308,43 +313,72 @@ async def send_event(channel: discord.abc.Messageable, monitor, event: str, prof
             except OSError:
                 pass
 
+async def _send_card_alert(channel, monitor, profile, title, subtitle, mention=None):
+    """Shared logic to send alerts with profile cards."""
+    match = re.fullmatch(r"<@([!&]?)([0-9]+)>", mention or "")
+    allowed_mentions = discord.AllowedMentions.none()
+    if match:
+        target = discord.Object(id=int(match.group(2)))
+        if match.group(1) == "&":
+            allowed_mentions.roles = [target]
+        else:
+            allowed_mentions.users = [target]
+    text = f"{title}: {subtitle}"
+    if mention:
+        text = f"{mention} {text}"
+    card_path = None
+    creation_failed = False
+    try:
+        card_path = await asyncio.to_thread(
+            create_profile_card,
+            profile,
+            monitor.username,
+            title=title,
+            subtitle=subtitle,
+            footer=f"{BRAND_NAME} • automatic detection",
+        )
+    except Exception as e:
+        log.exception(f"Failed to create profile card: {e}")
+        creation_failed = True
+
+    try:
+        if card_path and not creation_failed:
+            file = discord.File(card_path, filename="instagram-profile.png")
+            await channel.send(content=mention, file=file, allowed_mentions=allowed_mentions)
+        else:
+            await channel.send(content=text, allowed_mentions=allowed_mentions)
+    except Exception as e:
+        log.exception(f"Failed to send alert message: {e}")
+        if card_path and not creation_failed:
+            try:
+                await channel.send(content=text, allowed_mentions=allowed_mentions)
+            except Exception:
+                log.exception("Failed to send fallback text alert")
+    finally:
+        if card_path:
+            try:
+                os.remove(card_path)
+            except OSError as e:
+                log.error(f"Failed to delete card: {e}")
+
 async def send_profile_change_alert(channel, monitor, changes, profile):
     """Alert when bio/fullname/verified/external_url changed while staying active."""
-    parts = [f"📝 **Profile changed** for **@{monitor.username}**"]
+    parts = ["📝 Profile changed"]
     for label, (old, new) in changes.items():
         old_disp = (old or "—")[:120]
         new_disp = (new or "—")[:120]
-        parts.append(f"• {label}: `{old_disp}` → `{new_disp}`")
-    embed = discord.Embed(
-        title=f"📝 Profile Change — @{monitor.username}",
-        description="\n".join(parts),
-        color=discord.Color.gold(),
-    )
-    if profile and profile.profile_pic_url:
-        embed.set_thumbnail(url=profile.profile_pic_url)
-    embed.set_footer(text=f"{BRAND_NAME} • automatic detection")
+        parts.append(f"{label}: {old_disp} -> {new_disp}")
+    subtitle = " | ".join(parts)
+    title = f"📝 Profile Change — @{monitor.username}"
     mention = getattr(monitor, "alert_mention", None)
-    await channel.send(content=mention, embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    await _send_card_alert(channel, monitor, profile, title, subtitle, mention)
 
 async def send_rename_alert(channel, monitor, new_username, profile):
     """Alert that an account was renamed rather than banned (same user id, new handle)."""
-    embed = discord.Embed(
-        title=f"🔀 Account Renamed — @{monitor.username} → @{new_username}",
-        description=(
-            f"**@{monitor.username}** is no longer available, but the account is still "
-            f"active under a new handle.\n\n"
-            f"➡️ New username: **@{new_username}**"
-        ),
-        color=discord.Color.purple(),
-    )
-    if profile:
-        embed.add_field(name="Followers", value=profile.followers_display, inline=True)
-        embed.add_field(name="Posts", value=str(profile.posts), inline=True)
-        if profile.profile_pic_url:
-            embed.set_thumbnail(url=profile.profile_pic_url)
-    embed.set_footer(text=f"{BRAND_NAME} • automatic detection")
+    title = f"🔀 Account Renamed — @{monitor.username}"
+    subtitle = f"Active under new handle: @{new_username}"
     mention = getattr(monitor, "alert_mention", None)
-    await channel.send(content=mention, embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    await _send_card_alert(channel, monitor, profile, title, subtitle, mention)
 
 @bot.event
 async def on_ready():
@@ -376,7 +410,15 @@ async def ban(interaction: discord.Interaction, username: str):
         return await interaction.response.send_message("❌ Invalid Instagram username.", ephemeral=True)
 
     await interaction.response.defer()
-    result = await checker.check(username)
+    # Quick preliminary check without full retry logic
+    try:
+        result = await asyncio.wait_for(checker.check(username), timeout=20.0)
+    except asyncio.TimeoutError:
+        return await interaction.followup.send(f"⚠️ Check timed out for @{username}. Try again or configure INSTAGRAM_SESSIONID.")
+    except Exception as e:
+        log.exception(f"Error in ban command: {e}")
+        return await interaction.followup.send(f"❌ An error occurred: {str(e)}")
+
     if result.state == AccountState.UNKNOWN:
         return await interaction.followup.send(
             f"⚠️ I couldn't verify @{username} right now. Try again in a moment."
@@ -401,7 +443,14 @@ async def unban(interaction: discord.Interaction, username: str):
         return await interaction.response.send_message("❌ Invalid Instagram username.", ephemeral=True)
 
     await interaction.response.defer()
-    result = await checker.check(username)
+    try:
+        result = await asyncio.wait_for(checker.check(username), timeout=20.0)
+    except asyncio.TimeoutError:
+        return await interaction.followup.send(f"⚠️ Check timed out for @{username}. Try again or configure INSTAGRAM_SESSIONID.")
+    except Exception as e:
+        log.exception(f"Error in unban command: {e}")
+        return await interaction.followup.send(f"❌ An error occurred: {str(e)}")
+
     if result.state == AccountState.UNKNOWN:
         return await interaction.followup.send(
             f"⚠️ I couldn't verify @{username} right now. Try again in a moment."
@@ -471,23 +520,50 @@ async def status(interaction: discord.Interaction, username: str):
     if not username:
         return await interaction.response.send_message("❌ Invalid Instagram username.", ephemeral=True)
     await interaction.response.defer()
-    result = await checker.check(username)
+    try:
+        result = await asyncio.wait_for(checker.check(username), timeout=20.0)
+    except asyncio.TimeoutError:
+        return await interaction.followup.send(f"⚠️ Check timed out for @{username}. Try again or configure INSTAGRAM_SESSIONID.")
+    except Exception as e:
+        log.exception(f"Error in status command: {e}")
+        return await interaction.followup.send(f"❌ An error occurred: {str(e)}")
+
     if result.state == AccountState.UNKNOWN:
         return await interaction.followup.send(f"⚠️ Could not verify @{username} right now.")
     profile = result.profile
-    embed = discord.Embed(
-        title=f"📱 {BRAND_NAME} — Instagram Status — @{username}",
-        color=discord.Color.green() if result.state == AccountState.ACTIVE else discord.Color.red()
-    )
-    embed.set_footer(text=BRAND_NAME)
-    embed.add_field(name="Status", value="🟢 Active" if result.state == AccountState.ACTIVE else "🔴 Unavailable", inline=False)
-    if profile:
-        embed.add_field(name="Posts", value=str(profile.posts), inline=True)
-        embed.add_field(name="Followers", value=profile.followers_display, inline=True)
-        embed.add_field(name="Following", value=profile.following_display, inline=True)
-        if profile.profile_pic_url:
-            embed.set_thumbnail(url=profile.profile_pic_url)
-    await interaction.followup.send(embed=embed)
+    card_path = None
+    creation_failed = False
+    try:
+        card_path = await asyncio.to_thread(
+            create_profile_card,
+            profile,
+            username,
+            unavailable=result.state == AccountState.UNAVAILABLE,
+            title=f"📱 {BRAND_NAME} — Instagram Status",
+            subtitle="🟢 Active" if result.state == AccountState.ACTIVE else "🔴 Unavailable",
+            footer=BRAND_NAME,
+        )
+    except Exception:
+        log.exception("Failed to create status profile card")
+        creation_failed = True
+
+    try:
+        if card_path and not creation_failed:
+            try:
+                await interaction.followup.send(file=discord.File(card_path, filename="instagram-profile.png"))
+            except Exception:
+                log.exception("Failed to send status card message")
+        else:
+            try:
+                await interaction.followup.send(f"📱 @{username} is {result.state.value}.")
+            except Exception:
+                log.exception("Failed to send status text fallback")
+    finally:
+        if card_path:
+            try:
+                os.remove(card_path)
+            except OSError:
+                pass
 
 @bot.tree.command(name="account", description="Show an Instagram profile card.")
 @app_commands.describe(username="Instagram username or profile URL")
@@ -497,27 +573,43 @@ async def account(interaction: discord.Interaction, username: str):
         return await interaction.response.send_message("❌ Invalid Instagram username.", ephemeral=True)
 
     await interaction.response.defer()
-    result = await checker.check(username)
+    try:
+        result = await asyncio.wait_for(checker.check(username), timeout=20.0)
+    except asyncio.TimeoutError:
+        return await interaction.followup.send(f"⚠️ Check timed out for @{username}. Try again or configure INSTAGRAM_SESSIONID.")
+    except Exception as e:
+        log.exception(f"Error in account command: {e}")
+        return await interaction.followup.send(f"❌ An error occurred: {str(e)}")
+
     if result.state == AccountState.UNKNOWN:
         return await interaction.followup.send(f"⚠️ Could not load @{username} right now.")
 
-    card_path = create_profile_card(
-        result.profile,
-        username,
-        unavailable=result.state == AccountState.UNAVAILABLE,
-    )
-    if not card_path:
-        return await interaction.followup.send(f"📱 @{username} is {result.state.value}.")
+    card_path = None
     try:
+        card_path = await asyncio.to_thread(
+            create_profile_card,
+            result.profile,
+            username,
+            unavailable=result.state == AccountState.UNAVAILABLE,
+            title=f"📱 {BRAND_NAME} — Instagram Account",
+            subtitle="🟢 Active" if result.state == AccountState.ACTIVE else "🔴 Unavailable",
+            footer=BRAND_NAME,
+        )
+        if not card_path:
+            return await interaction.followup.send(f"📱 @{username} is {result.state.value}.")
         await interaction.followup.send(
             content=f"📱 @{username} — {'Active' if result.state == AccountState.ACTIVE else 'Unavailable'}",
             file=discord.File(card_path, filename="instagram-profile.png"),
         )
+    except Exception:
+        log.exception("Failed to create/send account card")
+        await interaction.followup.send(f"📱 @{username} is {result.state.value}.")
     finally:
-        try:
-            os.remove(card_path)
-        except OSError:
-            pass
+        if card_path:
+            try:
+                os.remove(card_path)
+            except OSError:
+                pass
 
 @bot.tree.command(name="mute", description="Mute alerts for a monitored account for a period.")
 @app_commands.describe(username="Instagram username or profile URL", minutes="Minutes to mute (1-10080, default 60)")
@@ -580,7 +672,11 @@ async def watch(interaction: discord.Interaction, usernames: str):
     await interaction.response.defer()
     started, skipped, failed = [], [], []
     for username in valid:
-        result = await checker.check(username)
+        try:
+            result = await asyncio.wait_for(checker.check(username), timeout=15.0)
+        except asyncio.TimeoutError:
+            failed.append(username)
+            continue
         if result.state == AccountState.UNKNOWN:
             failed.append(username)
             continue
@@ -647,21 +743,47 @@ async def export_history(interaction: discord.Interaction):
 
 async def send_stats_alert(channel, monitor, deltas, profile):
     """Notify when an active account's followers/following/posts changed materially."""
-    parts = [f"📊 **Stats changed** for **@{monitor.username}**"]
+    parts = ["📊 Stats changed"]
     for name, (old, new) in deltas.items():
         sign = "+" if new > old else ""
-        parts.append(f"• {name}: {old:,} → {new:,} ({sign}{new - old:,})")
-    if profile:
-        parts.append(f"\n👥 Followers: {profile.followers_display}")
-    embed = discord.Embed(
-        title=f"📊 Stats Change — @{monitor.username}",
-        description="\n".join(parts),
-        color=discord.Color.blurple(),
-    )
-    if profile and profile.profile_pic_url:
-        embed.set_thumbnail(url=profile.profile_pic_url)
-    embed.set_footer(text=f"{BRAND_NAME} • automatic detection")
-    await channel.send(embed=embed)
+        parts.append(f"{name}: {old:,} -> {new:,} ({sign}{new - old:,})")
+    subtitle = " | ".join(parts)
+    title = f"📊 Stats Change — @{monitor.username}"
+    mention = getattr(monitor, "alert_mention", None)
+
+    card_path = None
+    creation_failed = False
+    try:
+        card_path = await asyncio.to_thread(
+            create_profile_card,
+            profile,
+            monitor.username,
+            title=title,
+            subtitle=subtitle,
+            footer=f"{BRAND_NAME} • automatic detection",
+        )
+    except Exception:
+        log.exception("Failed to create profile card for stats change")
+        creation_failed = True
+
+    try:
+        if card_path and not creation_failed:
+            try:
+                file = discord.File(card_path, filename="instagram-profile.png")
+                await channel.send(content=mention, file=file, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                log.exception("Failed to send profile card message for stats change")
+        else:
+            try:
+                await channel.send(content=mention or f"{title} — {subtitle}", allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                log.exception("Failed to send fallback text message for stats change")
+    finally:
+        if card_path:
+            try:
+                os.remove(card_path)
+            except OSError:
+                pass
 
 def _profile_changes(monitor, profile):
     """Return a dict of {label: (old, new)} for bio/fullname/verified/external_url

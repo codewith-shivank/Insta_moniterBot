@@ -37,7 +37,8 @@ class Database:
         self._init()
 
     def _connect(self):
-        con = sqlite3.connect(self.path)
+        # Increased timeout to 20s to avoid 'database is locked' errors under load.
+        con = sqlite3.connect(self.path, timeout=20.0)
         con.row_factory = sqlite3.Row
         return con
 
